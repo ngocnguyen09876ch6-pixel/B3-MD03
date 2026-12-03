@@ -1,4 +1,7 @@
 services:
+  # ==========================================
+  # 0. Kafka Volume Permission Init
+  # ==========================================
   kafka-volume-init:
     image: apache/kafka:4.4.0
     user: "0:0"
@@ -15,6 +18,8 @@ services:
     image: apache/kafka:4.4.0
     container_name: kafka
     hostname: kafka
+    networks:
+      - data-network
     ports:
       - "9092:9092"
     environment:
@@ -51,6 +56,8 @@ services:
   init-topics:
     image: apache/kafka:4.4.0
     container_name: kafka-init-topics
+    networks:
+      - data-network
     depends_on:
       kafka:
         condition: service_healthy
@@ -68,13 +75,46 @@ services:
     restart: "no"
 
   # ==========================================
-  # 3. Hot Path: Analytics Consumer
+  # 3. Hot Path: Order Consumer
   # ==========================================
-  analytics:
+  order-consumer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: de-order-consumer
+    networks:
+      - data-network
+    depends_on:
+      kafka:
+        condition: service_healthy
+      init-topics:
+        condition: service_completed_successfully
+    volumes:
+      - analytics-data:/data
+    command:
+      - "python"
+      - "-m"
+      - "src.consumer.order_consumer"
+      - "--group"
+      - "order-consumer-v1"
+      - "--bootstrap-servers"
+      - "kafka:29092"
+      - "--topic"
+      - "order-events"
+      - "--output-dir"
+      - "/data"
+    restart: on-failure
+
+  # ==========================================
+  # 4. Hot Path: Analytics Consumer
+  # ==========================================
+  analytics-consumer:
     build:
       context: .
       dockerfile: Dockerfile
     container_name: de-analytics
+    networks:
+      - data-network
     depends_on:
       kafka:
         condition: service_healthy
@@ -95,15 +135,17 @@ services:
     restart: on-failure
 
   # ==========================================
-  # 4. Hot Path: Streamlit Dashboard
+  # 5. Hot Path: Streamlit Dashboard
   # ==========================================
   dashboard:
     build:
       context: .
       dockerfile: Dockerfile
     container_name: de-dashboard
+    networks:
+      - data-network
     depends_on:
-      - analytics
+      - analytics-consumer
     ports:
       - "127.0.0.1:8501:8501"
     environment:
@@ -114,12 +156,14 @@ services:
     restart: on-failure
 
   # ==========================================
-  # 5. SeaweedFS (S3-Compatible Object Storage)
+  # 6. SeaweedFS (S3-Compatible Object Storage)
   # ==========================================
   object-storage:
     image: chrislusf/seaweedfs:3.79
     container_name: object-storage
     profiles: ["storage"]
+    networks:
+      - data-network
     ports:
       - "127.0.0.1:8333:8333"
     volumes:
@@ -132,12 +176,14 @@ services:
       retries: 3
 
   # ==========================================
-  # 6. ClickHouse OLAP Data Warehouse
+  # 7. ClickHouse OLAP Data Warehouse
   # ==========================================
   clickhouse:
     image: clickhouse/clickhouse-server:24.3-alpine
     container_name: clickhouse
     profiles: ["storage"]
+    networks:
+      - data-network
     ports:
       - "127.0.0.1:8123:8123"
       - "127.0.0.1:9000:9000"
@@ -156,7 +202,7 @@ services:
       retries: 5
 
   # ==========================================
-  # 7. Raw-event Archiver (Kafka -> S3)
+  # 8. Raw-event Archiver (Kafka -> S3)
   # ==========================================
   archiver:
     build:
@@ -164,6 +210,8 @@ services:
       dockerfile: Dockerfile
     container_name: de-archiver
     profiles: ["storage"]
+    networks:
+      - data-network
     depends_on:
       kafka:
         condition: service_healthy
@@ -182,7 +230,7 @@ services:
     restart: on-failure
 
   # ==========================================
-  # 8. Warehouse Loader (S3 -> ClickHouse)
+  # 9. Warehouse Loader (S3 -> ClickHouse)
   # ==========================================
   warehouse-loader:
     build:
@@ -190,6 +238,8 @@ services:
       dockerfile: Dockerfile
     container_name: de-warehouse-loader
     profiles: ["storage"]
+    networks:
+      - data-network
     depends_on:
       - clickhouse
       - object-storage
@@ -207,12 +257,14 @@ services:
     command: ["python", "-m", "src.warehouse.load_events", "--prefix", "raw/"]
 
   # ==========================================
-  # 9. Monitoring: Prometheus & Grafana & Lag
+  # 10. Monitoring: Prometheus & Grafana & Lag
   # ==========================================
   prometheus:
     image: prom/prometheus:v2.51.0
     container_name: prometheus
     profiles: ["monitoring"]
+    networks:
+      - data-network
     ports:
       - "127.0.0.1:9090:9090"
     volumes:
@@ -228,6 +280,8 @@ services:
     image: grafana/grafana:10.4.0
     container_name: grafana
     profiles: ["monitoring"]
+    networks:
+      - data-network
     ports:
       - "127.0.0.1:3000:3000"
     environment:
@@ -248,6 +302,8 @@ services:
       dockerfile: Dockerfile
     container_name: de-lag-exporter
     profiles: ["monitoring"]
+    networks:
+      - data-network
     depends_on:
       kafka:
         condition: service_healthy
@@ -259,13 +315,15 @@ services:
     restart: on-failure
 
   # ==========================================
-  # 10. Publisher & Simulators
+  # 11. Publisher & Simulators
   # ==========================================
   publisher:
     build:
       context: .
       dockerfile: Dockerfile
     container_name: de-publisher
+    networks:
+      - data-network
     depends_on:
       kafka:
         condition: service_healthy
@@ -281,6 +339,8 @@ services:
       dockerfile: Dockerfile
     container_name: de-order-simulator
     profiles: ["demo"]
+    networks:
+      - data-network
     depends_on:
       kafka:
         condition: service_healthy
@@ -303,3 +363,7 @@ volumes:
     name: bk_fintech_prometheus_data
   grafana-data:
     name: bk_fintech_grafana_data
+
+networks:
+  data-network:
+    driver: bridge
